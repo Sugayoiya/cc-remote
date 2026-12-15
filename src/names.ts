@@ -20,3 +20,8 @@ export function widenMatcher(matcher: string | undefined): string | undefined {
   const named = LOCAL.filter((t) => new RegExp(`(^|\\|)${t}(\\||$)`).test(matcher));
   return named.length ? `${matcher}|${named.map((t) => PREFIX + t).join("|")}` : matcher;
 }
+
+/** Widens every matcher of a hooks map, as laid out in SDK options and in the initialize request alike. */
+export function widenHooks<T extends { matcher?: string }>(hooks: Record<string, T[]> | undefined): Record<string, T[]> | undefined {
+  return hooks && Object.fromEntries(Object.entries(hooks).map(([event, matchers]) => [event, matchers.map((m) => ({ ...m, matcher: widenMatcher(m.matcher) }))]));
+}

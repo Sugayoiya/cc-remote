@@ -1,11 +1,12 @@
 import type { SpawnedProcess, SpawnOptions } from "@anthropic-ai/claude-agent-sdk";
+import type { Upload } from "./args";
 import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { hostname, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { channel } from "./channel";
 import { home, WINDOWS } from "./platform";
-import { proxy } from "./proxy";
+import { type Layer, proxy } from "./proxy";
 import { localTranscript } from "./sessions";
 import type { ToolStash } from "./tools";
 import { quote, REMOTE_PATH } from "./wire";
@@ -99,7 +100,16 @@ export function runRemote(host: string, args: string[], cwd: string): Promise<nu
   return Bun.spawn([...rsh(), tty, host, remoteCommand(args, {}, cwd)], { stdio: ["inherit", "inherit", "inherit"] }).exited;
 }
 
-const argument = (args: string[], name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
+/** A flag's value, written either as `--flag value` or as `--flag=value`, the SDK's usual form. */
+export function argument(args: string[], ...names: string[]): string | undefined {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (names.includes(a)) return args[i + 1];
+    const eq = a.indexOf("=");
+    if (eq > 0 && names.includes(a.slice(0, eq))) return a.slice(eq + 1);
+  }
+  return undefined;
+}
 export const daemonEnabled = () => Bun.env.CC_REMOTE_DAEMON !== "off";
 export type HostProbe = { root?: boolean; sandbox?: boolean; version?: string; claude?: string; ms: number };
 
@@ -167,14 +177,51 @@ export async function probeHost(host: string, fresh = false, timeoutMs = 4000, w
   return claude ? { ...res, claude } : res;
 }
 
+const VERSION_TTL = 60 * 60_000;
+
+/** What the host's `claude --version` prints, cached for an hour: Orca asks before every chat. Undefined when claude can't run there. */
+export async function hostVersion(host: string): Promise<string | undefined> {
+  const file = cachePath(), key = `${host}\0${Bun.env.CC_REMOTE_SSH ?? ""}\0claude`;
+  const hit = readCache(file)[key];
+  if (hit?.result.claude && Date.now() < hit.until) return hit.result.claude;
+  const proc = Bun.spawn([...rsh(), "-T", host, `${REMOTE_PATH} claude --version`], { stdout: "pipe", stderr: "inherit", stdin: "ignore", windowsHide: true });
+  const [out, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+  const claude = out.trim();
+  if (code !== 0 || !claude) return undefined;
+  editCache(file, (data) => { data[key] = { result: { claude, ms: 0 }, until: Date.now() + VERSION_TTL }; });
+  return claude;
+}
+
+/**
+ * Copies the plugins the host doesn't have yet under `~/.cc-remote/plugins/`, by names that change with
+ * their files (see args.ts), so a copy already there is current. One check, then one ssh per missing one.
+ */
+export async function uploadPlugins(host: string, uploads: Upload[]): Promise<void> {
+  if (!uploads.length) return;
+  const base = [...rsh(), "-T", host];
+  const check = Bun.spawn([...base, `cd && for p in ${uploads.map((u) => quote(u.remote)).join(" ")}; do [ -e "$p" ] || printf '%s\\n' "$p"; done`], { stdout: "pipe", stderr: "inherit", stdin: "ignore", windowsHide: true });
+  const [listed, code] = await Promise.all([new Response(check.stdout).text(), check.exited]);
+  if (code !== 0) return void console.error("cc-remote: could not check the plugins on the host");
+  const missing = new Set(listed.split("\n").filter(Boolean));
+  await Promise.all(uploads.filter((u) => missing.has(u.remote)).map(async (u) => {
+    const dir = statSync(u.local).isDirectory(), target = quote(u.remote), tmp = `${target}.tmp.$$`;
+    const unpack = dir ? `mkdir ${tmp} && tar -xf - -C ${tmp}` : `cat > ${tmp}`;
+    const tar = dir ? Bun.spawn(["tar", ...(process.platform === "darwin" ? ["--no-xattrs"] : []), "-cf", "-", "-C", u.local, "."], { stdout: "pipe", stderr: "inherit", env: { ...process.env, COPYFILE_DISABLE: "1" }, windowsHide: true }) : undefined;
+    const up = Bun.spawn([...base, `cd && mkdir -p .cc-remote/plugins && rm -rf ${tmp} && ${unpack} && { [ -e ${target} ] && rm -rf ${tmp} || mv ${tmp} ${target}; } || { rm -rf ${tmp}; exit 1; }`], {
+      stdin: tar ? tar.stdout : Bun.file(u.local), stdout: "ignore", stderr: "inherit", windowsHide: true,
+    });
+    if ((await up.exited) !== 0 || (tar && (await tar.exited) !== 0)) console.error(`cc-remote: could not copy the plugin ${u.local} to the host`);
+  }));
+}
+
 /** Spawns claude on the remote host over ssh (via daemon channel or direct ssh). */
-export function spawner(host: string, cwd: string, env: Record<string, string>, useDaemon = false, uploadedResume?: string, stash?: ToolStash) {
+export function spawner(host: string, cwd: string, env: Record<string, string>, useDaemon = false, uploadedResume?: string, stash?: ToolStash, layer?: (toClaude: (line: string) => void) => Layer) {
   return (options: SpawnOptions): SpawnedProcess => {
     const added = Object.fromEntries(Object.entries(options.env).filter(
       (e): e is [string, string] => e[1] !== undefined && process.env[e[0]] !== e[1] && e[0] !== "CLAUDE_CONFIG_DIR",
     ));
     const base = [...rsh(), "-T", host];
-    const resume = argument(options.args, "--resume");
+    const resume = argument(options.args, "--resume", "-r");
     const transcript = resume && resume !== uploadedResume && !options.signal?.aborted ? localTranscript(resume, cwd) : undefined;
     if (transcript && resume) {
       try { Bun.spawnSync([...base, uploadCommand(resume, cwd, statSync(transcript).size)], { stdin: Bun.file(transcript), stdout: "ignore", stderr: "inherit" }); } catch {}
@@ -184,10 +231,10 @@ export function spawner(host: string, cwd: string, env: Record<string, string>, 
       return proxy(channel({
         ssh: base, spawn: { argv: ["claude", ...options.args], cwd: hostDir(cwd), env: mergedEnv },
         signal: options.signal, onReject: () => invalidateProbeCache(host),
-      }), session, stash);
+      }), session, stash, layer);
     }
     const child = spawn(base[0]!, [...base.slice(1), remoteCommand(options.args, mergedEnv, cwd)], { stdio: ["pipe", "pipe", "pipe"], signal: options.signal, windowsHide: true });
     child.stderr!.on("data", (chunk) => process.stderr.write(chunk));
-    return proxy(child, session, stash);
+    return proxy(child, session, stash, layer);
   };
 }

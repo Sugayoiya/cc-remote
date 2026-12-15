@@ -150,12 +150,35 @@ paseo 还有一个插件，在 [`paseo-plugin/`](paseo-plugin)。可以装插件
 paseo plugin install github:AkaraChen/cc-remote:paseo-plugin
 ```
 
+### Orca
+
+Orca 不能添加 ACP agent，但它的 Claude 聊天会通过 Claude Agent
+SDK 运行指定的 `claude` 可执行文件。`cc-remote claude` 就是这个可执行文件的替身：claude 在服务器上运行，
+工具在你的机器上、聊天所在的目录里运行。在 Orca 设置里把 Claude 命令设为：
+
+```
+cc-remote claude
+```
+
+编译后的 cc-remote 以 `claude` 这个名字运行时（例如软链接 `ln -s "$(command -v cc-remote)" ~/bin/claude`）
+效果相同，适用于只能填路径的应用。主机和其他命令一样，取自 `$CC_REMOTE_HOST` 或 `~/.config/cc-remote/host`。
+
+- 本地工具和 MCP server 会加入 SDK 的 initialize 请求，它们的调用由 cc-remote 自己应答。应用自己的
+  MCP server 也在本机桥接，不论是通过 `--mcp-config` 还是 initialize 请求传入，`${VAR}` 按本机环境展开。
+- 应用的插件（`--plugin-dir`，或 initialize 请求里的 `plugins`）会复制到服务器的
+  `~/.cc-remote/plugins/`，每个文件版本只复制一次，claude 加载这些副本。
+- 命令行上指定的 settings 文件和 system prompt 文件会内联；`--add-dir` 目录留在本地，并写进提示词。
+- 会话记录镜像到本机的 `~/.claude/projects/`，应用从这里读历史；恢复会话时会再次上传。
+- `claude --version` 用服务器上的版本回答，缓存一小时；claude 的子命令（如 `auth status`）和 `--help`
+  在服务器上运行；一次性的 `-p` 在服务器上不带工具运行。交互式会话会被拒绝，因为它操作的是服务器上的目录。
+
 ### 命令
 
 ```
 cc-remote [--host <host>]                        在 stdio 上提供 ACP（客户端运行的就是这个）
 cc-remote [--host <host>] doctor                 检查 ssh、远端 claude 版本和 daemon 状态
 cc-remote [--host <host>] --cli <args...>        在服务器上运行 `claude <args...>`
+cc-remote [--host <host>] claude <args...>       在 Agent SDK 应用（如 Orca）下充当 `claude`
 cc-remote daemon <install|uninstall|status|kill|stop>   管理可选的服务端 daemon
 cc-remote --version | --help
 ```

@@ -1,7 +1,7 @@
-import type { HookCallbackMatcher, Options } from "@anthropic-ai/claude-agent-sdk";
+import type { Options } from "@anthropic-ai/claude-agent-sdk";
 import { bridgeAll } from "./bridge";
 import { localMcpServers } from "./mcp";
-import { LOCAL, PREFIX, READS, REMOVED, widenMatcher } from "./names";
+import { LOCAL, PREFIX, READS, REMOVED, widenHooks } from "./names";
 import { environment } from "./prompt";
 import { localTranscript, mirror } from "./sessions";
 import { daemonEnabled, probeHost, rsh, spawner, uploadTranscript } from "./ssh";
@@ -17,12 +17,6 @@ function withEnvironment(prompt: SystemPrompt, env: string): SystemPrompt {
   if (prompt.type === "preset") return { ...prompt, excludeDynamicSections: true, append: joinParts(prompt.append, env) };
   return { ...prompt, prompt: Array.isArray(prompt.prompt) ? [...prompt.prompt, env] : joinParts(prompt.prompt, env) };
 }
-
-const widenHooks = (hooks: Options["hooks"]): Options["hooks"] => hooks && Object.fromEntries(
-  Object.entries(hooks).map(([event, matchers]) => [
-    event, (matchers as HookCallbackMatcher[]).map((m) => ({ ...m, matcher: widenMatcher(m.matcher) })),
-  ]),
-);
 
 /** Moves every query() session onto the host over ssh while running local tools and MCP servers here. */
 export function remote(host: string) {
@@ -52,7 +46,7 @@ export function remote(host: string) {
       toolAliases: { ...options.toolAliases, ...Object.fromEntries(LOCAL.map((t) => [t, PREFIX + t])) },
       disallowedTools: [...(options.disallowedTools ?? []), ...REMOVED],
       allowedTools: [...(options.allowedTools ?? []), ...READS.map((t) => PREFIX + t)],
-      hooks: widenHooks(options.hooks),
+      hooks: widenHooks(options.hooks) as Options["hooks"],
       ...(options.persistSession === false ? {} : { sessionStore: mirror }),
     };
   };

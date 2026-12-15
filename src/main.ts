@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import acpPkg from "@agentclientprotocol/claude-agent-acp/package.json";
+import { basename } from "node:path";
 import pkg from "../package.json";
 import { home, selfCmd, WINDOWS } from "./platform";
 
@@ -9,6 +10,7 @@ const UPDATE_CMD = WINDOWS
 
 const USAGE = `Usage: cc-remote [--host <host>]
        cc-remote [--host <host>] --cli <claude arguments...>
+       cc-remote [--host <host>] claude <claude arguments...>
        cc-remote [--host <host>] doctor
        cc-remote daemon <install|uninstall|status|kill <id>|stop>
 
@@ -18,6 +20,9 @@ Point an ACP client (Zed, paseo, ...) at \`cc-remote --host <host>\`.
   --host <host>    ssh host where claude is installed and logged in
                    (else $CC_REMOTE_HOST, else ~/.config/cc-remote/host)
   --cli <args...>  run claude on the host with these arguments, e.g. --cli auth login
+  claude <args...> stand in for the claude executable of an app that embeds the Claude
+                   Agent SDK, such as Orca: tools run here, in the current directory.
+                   Also what a compiled cc-remote does when run under the name \`claude\`
   doctor           check the connection and the remote claude version
   daemon <cmd>     manage the optional server-side reconnect daemon
   -v, --version    print the version
@@ -41,10 +46,11 @@ const older = (a: string, b: string) => {
 };
 
 function parse(argv: string[]) {
-  const args = { host: undefined as string | undefined, cli: undefined as string[] | undefined, daemon: undefined as string[] | undefined, doctor: false, version: false, help: false };
+  const args = { host: undefined as string | undefined, cli: undefined as string[] | undefined, claude: undefined as string[] | undefined, daemon: undefined as string[] | undefined, doctor: false, version: false, help: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
     if (a === "--cli") { args.cli = argv.slice(i + 1); break; }
+    if (a === "claude") { args.claude = argv.slice(i + 1); break; }
     if (a === "daemon") { args.daemon = argv.slice(i + 1); break; }
     if (a === "--host") args.host = argv[++i] ?? fail("--host needs a value");
     else if (a.startsWith("--host=")) args.host = a.slice(7);
@@ -108,8 +114,17 @@ async function serve(target: string) {
   process.on("SIGTERM", shutdown).on("SIGINT", shutdown).stdin.resume();
 }
 
-const args = parse(process.argv.slice(2));
-if (args.help) console.log(USAGE);
+/**
+ * A compiled cc-remote run as `claude` (a link or copy by that name) takes every argument as claude's.
+ * Under bun the script's name is already resolved through links, so there it's only `cc-remote claude`.
+ */
+const asClaude = selfCmd().length === 1 && basename(process.argv0).replace(/\.exe$/i, "") === "claude";
+const args = asClaude ? { ...parse([]), claude: process.argv.slice(2) } : parse(process.argv.slice(2));
+if (args.claude) {
+  const target = await host(args.host);
+  process.on("exit", (await import("./tools")).killAll);
+  await (await import("./claude")).claudeCompat(target, args.claude);
+} else if (args.help) console.log(USAGE);
 else if (args.version) console.log(`${pkg.version} (cc-remote, claude-agent-acp ${acpPkg.version})`);
 else if (args.daemon) process.exit(await (await import("./daemon-cli")).runDaemonCli(args.daemon));
 else {

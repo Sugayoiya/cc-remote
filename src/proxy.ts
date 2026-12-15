@@ -424,13 +424,25 @@ export function rewriter(s: Session, stash?: ToolStash) {
   return { outbound, inbound };
 }
 
-/** Wraps the ssh process so the SDK reads and writes through the rewriter. */
-export function proxy(child: SpawnLike, s: Session, stash?: ToolStash): SpawnedProcess {
-  const { outbound, inbound } = rewriter(s, stash), stdin = new PassThrough(), stdout = new PassThrough();
+/**
+ * More handling on the same stream, after the rewriter, for an SDK that doesn't know about cc-remote:
+ * each returns the line to pass on, or null when it was taken care of here.
+ */
+export type Layer = { inbound(line: string): string | null; outbound(line: string): string | null };
+
+/** Wraps the ssh process so the SDK reads and writes through the rewriter, and through `layer` when given one. */
+export function proxy(child: SpawnLike, s: Session, stash?: ToolStash, layer?: (toClaude: (line: string) => void) => Layer): SpawnedProcess {
+  const rw = rewriter(s, stash), stdin = new PassThrough(), stdout = new PassThrough();
   const toClaude = child.sendLine ?? ((line: string) => { if (child.stdin!.writable) child.stdin!.write(`${line}\n`); });
+  const extra = layer?.(toClaude);
+  const inbound = (line: string) => (extra ? extra.inbound(rw.inbound(line)) : rw.inbound(line));
+  const outbound = (line: string, reply: (line: string) => void) => {
+    const out = rw.outbound(line, reply);
+    return out !== null && extra ? extra.outbound(out) : out;
+  };
   child.stdin!.on("error", () => {});
 
-  const inParser = createLineParser((line) => toClaude(inbound(line)), undefined, Infinity);
+  const inParser = createLineParser((line) => { const out = inbound(line); if (out !== null) toClaude(out); }, undefined, Infinity);
   stdin.on("data", inParser.push).on("end", () => { inParser.flush(); if (!child.sendLine) child.stdin!.end(); });
 
   let outBuf = "";

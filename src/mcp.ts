@@ -7,7 +7,8 @@ type Json = Record<string, any>;
 
 const readJson = (path: string): Promise<Json | undefined> => Bun.file(path).json().catch(() => undefined);
 
-function expand(value: unknown): unknown {
+/** `${VAR}` and `${VAR:-default}`, which Claude Code expands in MCP configs, from this process's environment. */
+export function expand(value: unknown): unknown {
   if (typeof value === "string") {
     return value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/g, (all, name, fallback) => Bun.env[name] ?? fallback ?? all);
   }

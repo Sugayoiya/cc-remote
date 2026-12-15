@@ -160,12 +160,41 @@ command and the executable path (Settings → Plugins → cc-remote). The "Check
 paseo plugin install github:AkaraChen/cc-remote:paseo-plugin
 ```
 
+### Orca
+
+Orca can't add ACP agents, but its Claude chats run whatever
+`claude` executable they're given, through the Claude Agent SDK. `cc-remote claude` stands in for
+that executable: claude runs on the server, while the tools run on your machine, in the chat's folder.
+In Orca's settings, set the Claude command to:
+
+```
+cc-remote claude
+```
+
+A compiled cc-remote run under the name `claude` (a symlink such as `ln -s "$(command -v cc-remote)" ~/bin/claude`)
+does the same, for apps that only take a path. The host comes from `$CC_REMOTE_HOST` or
+`~/.config/cc-remote/host`, as with every other command.
+
+- The local tools and MCP servers join the SDK's initialize request, and cc-remote answers their calls
+  itself. The app's own MCP servers are bridged here as well, whether it passes them with `--mcp-config`
+  or in the initialize request, with `${VAR}` expanded from this machine's environment.
+- The app's plugins (`--plugin-dir`, or `plugins` in the initialize request) are copied to
+  `~/.cc-remote/plugins/` on the server, once per version of their files, and claude loads the copies.
+- Settings files and system prompt files named on the command line are inlined; `--add-dir`
+  directories stay local and are named in the prompt.
+- The transcript is mirrored to `~/.claude/projects/` here, where the app reads its history, and
+  uploaded again when a session is resumed.
+- `claude --version` is answered from the server's, cached for an hour; claude's subcommands (such as
+  `auth status`) and `--help` run on the server; a one-off `-p` runs there without tools. An
+  interactive session is refused, since it would work on the server's folder.
+
 ### Commands
 
 ```
 cc-remote [--host <host>]                        speak ACP on stdio (what your client runs)
 cc-remote [--host <host>] doctor                 check ssh, remote claude, and daemon status
 cc-remote [--host <host>] --cli <args...>        run `claude <args...>` on the server
+cc-remote [--host <host>] claude <args...>       stand in for `claude` under an Agent SDK app, such as Orca
 cc-remote daemon <install|uninstall|status|kill|stop>   manage the optional server daemon
 cc-remote --version | --help
 ```
