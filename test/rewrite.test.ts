@@ -1,8 +1,10 @@
 import type { FileEditOutput } from "@anthropic-ai/claude-agent-sdk/sdk-tools";
 import { describe, expect, test } from "bun:test";
+import { EventEmitter } from "node:events";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { strip, widenMatcher } from "../src/names";
-import { commandPrefix, rewriter, type Session } from "../src/proxy";
+import { commandPrefix, proxy, rewriter, type Session, type SpawnLike } from "../src/proxy";
 import type { LocalReadOutput, ToolStash } from "../src/tools";
 import { projectKey, projectsDir } from "../src/sessions";
 import { quote, remoteCommand, rsh } from "../src/ssh";
@@ -332,5 +334,19 @@ describe("ssh", () => {
     const cmd = remoteCommand(["--model", "x y"], { A: "1" }, "/work/app");
     expect(cmd).toContain("'.cc-remote/ws/");
     expect(cmd).toEndWith(`exec env 'A=1' claude '--model' 'x y'`);
+  });
+});
+
+describe("proxy", () => {
+  test("drops a line cut off by a dropped connection instead of crashing", async () => {
+    const events = new EventEmitter(), stdout = new PassThrough(), child = {
+      stdin: new PassThrough(), stdout, killed: false, exitCode: null,
+      kill: () => true, on: events.on.bind(events), once: events.once.bind(events), off: events.off.bind(events),
+    } as unknown as SpawnLike;
+    const p = proxy(child, { cwd: "/work/app", hostDir: ".cc-remote/ws/box/work/app", mode: "default" });
+    const read = new Response(p.stdout as unknown as ReadableStream).text();
+    stdout.write(`${JSON.stringify({ type: "system", subtype: "status" })}\n{"type":"assistant","message":{"content":"cut of`);
+    stdout.end();
+    expect(await read).toBe(`${JSON.stringify({ type: "system", subtype: "status" })}\n`);
   });
 });

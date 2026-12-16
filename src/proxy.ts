@@ -441,9 +441,13 @@ export function proxy(child: SpawnLike, s: Session, stash?: ToolStash, layer?: (
     return out !== null && extra ? extra.outbound(out) : out;
   };
   child.stdin!.on("error", () => {});
+  // A stream that ends without a newline was cut off, e.g. by a dropped ssh connection: its last line is incomplete.
+  const flushLast = (flush: () => void) => {
+    try { flush(); } catch (e) { console.error(`cc-remote: dropped an incomplete last line: ${(e as Error).message}`); }
+  };
 
   const inParser = createLineParser((line) => { const out = inbound(line); if (out !== null) toClaude(out); }, undefined, Infinity);
-  stdin.on("data", inParser.push).on("end", () => { inParser.flush(); if (!child.sendLine) child.stdin!.end(); });
+  stdin.on("data", inParser.push).on("end", () => { flushLast(inParser.flush); if (!child.sendLine) child.stdin!.end(); });
 
   let outBuf = "";
   const flushOut = () => { if (outBuf) { stdout.write(outBuf); outBuf = ""; } };
@@ -452,7 +456,7 @@ export function proxy(child: SpawnLike, s: Session, stash?: ToolStash, layer?: (
   else {
     const outParser = createLineParser(onOutLine, undefined, Infinity);
     child.stdout!.on("data", (c: Buffer) => { outParser.push(c); flushOut(); })
-      .on("end", () => { outParser.flush(); flushOut(); stdout.end(); });
+      .on("end", () => { flushLast(outParser.flush); flushOut(); stdout.end(); });
   }
   return {
     stdin, stdout,
